@@ -9,6 +9,7 @@ use std::io::{BufRead, BufWriter, Write};
 
 use serde_json::{json, Value};
 
+mod mercury;
 mod tools;
 mod webex;
 
@@ -198,7 +199,7 @@ mod tests {
         }));
         let resp = handle(req).unwrap();
         let tools = resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 2);
+        assert_eq!(tools.len(), 5);
     }
 
     #[test]
