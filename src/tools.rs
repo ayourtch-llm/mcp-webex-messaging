@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use crate::webex::{load_permitted_users, load_token, WebexClient};
+use crate::webex::{load_attachment_dir, load_permitted_users, load_token, WebexClient};
 
 static PERMITTED_USERS: OnceLock<Vec<String>> = OnceLock::new();
 
@@ -155,11 +155,24 @@ pub fn call_tool(name: &str, args: &Value) -> Result<String> {
                 return Ok("No messages found.".to_string());
             }
 
+            let dir = load_attachment_dir();
+            let permitted = get_permitted_users();
             let mut result = format!("Found {} message(s):\n\n", messages.len());
             for msg in &messages {
                 let sender = msg.person_email.as_deref().unwrap_or("unknown");
                 let text = msg.text.as_deref().unwrap_or("(no text content)");
                 result.push_str(&format!("[{}] {}: {}\n", msg.created, sender, text));
+                // Download attachments only from permitted senders.
+                if msg
+                    .person_email
+                    .as_deref()
+                    .is_some_and(|p| is_email_permitted(p, permitted))
+                {
+                    for line in client.download_attachments(msg, &dir) {
+                        result.push_str(&line);
+                        result.push('\n');
+                    }
+                }
             }
             Ok(result)
         }
@@ -203,10 +216,16 @@ pub fn call_tool(name: &str, args: &Value) -> Result<String> {
             }
             fresh.sort_by(|a, b| a.created.cmp(&b.created));
 
+            // These are already filtered to messages from `email` (permitted).
+            let dir = load_attachment_dir();
             let mut result = String::new();
             for msg in fresh {
                 let text = msg.text.as_deref().unwrap_or("(no text content)");
                 result.push_str(&format!("[{}] {}: {}\n", msg.created, email, text));
+                for line in client.download_attachments(msg, &dir) {
+                    result.push_str(&line);
+                    result.push('\n');
+                }
             }
             Ok(result.trim_end().to_string())
         }

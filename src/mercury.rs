@@ -138,13 +138,37 @@ pub fn status() -> String {
     )
 }
 
+/// Format one message as `[created] email: text`, then append one
+/// `[attachment saved: ...]` / `[attachment download failed: ...]` line per
+/// downloaded file attachment. Text-only messages format exactly as before.
+fn format_message_with_attachments(
+    client: &WebexClient,
+    msg: &crate::webex::Message,
+    email: &str,
+    dir: &std::path::Path,
+) -> String {
+    let mut line = format!(
+        "[{}] {}: {}",
+        msg.created,
+        email,
+        msg.text.as_deref().unwrap_or("(no text content)")
+    );
+    for att in client.download_attachments(msg, dir) {
+        line.push('\n');
+        line.push_str(&att);
+    }
+    line
+}
+
 /// Plain REST drain against the shared cursor (pre-websocket behavior).
 fn rest_drain(client: &WebexClient, email: &str, max: usize) -> Result<String> {
     let messages = client.get_messages(email, max)?;
     let key = email.to_lowercase();
+    let dir = crate::webex::load_attachment_dir();
     let st = state();
-    let mut g = st.inner.lock().unwrap();
-    let cursor = g.cursors.get(&key).cloned().unwrap_or_default();
+    // Snapshot the cursor, then download/format outside the lock (downloads may
+    // be slow and must not block concurrent drain() callers).
+    let cursor = st.inner.lock().unwrap().cursors.get(&key).cloned().unwrap_or_default();
     let mut fresh: Vec<String> = messages
         .iter()
         .filter(|m| {
@@ -153,15 +177,9 @@ fn rest_drain(client: &WebexClient, email: &str, max: usize) -> Result<String> {
                     .as_deref()
                     .is_some_and(|p| p.eq_ignore_ascii_case(email))
         })
-        .map(|m| {
-            format!(
-                "[{}] {}: {}",
-                m.created,
-                email,
-                m.text.as_deref().unwrap_or("(no text content)")
-            )
-        })
+        .map(|m| format_message_with_attachments(client, m, email, &dir))
         .collect();
+    let mut g = st.inner.lock().unwrap();
     if let Some(newest) = messages.iter().map(|m| m.created.as_str()).max() {
         if newest > cursor.as_str() {
             g.cursors.insert(key, newest.to_string());
@@ -337,6 +355,7 @@ fn handle_event(
 fn drain_watched(client: &WebexClient) {
     let st = state();
     let watched: Vec<String> = st.inner.lock().unwrap().watched.clone();
+    let dir = crate::webex::load_attachment_dir();
     for email in watched {
         let messages = match client.get_messages(&email, 20) {
             Ok(m) => m,
@@ -345,8 +364,9 @@ fn drain_watched(client: &WebexClient) {
                 continue;
             }
         };
-        let mut g = st.inner.lock().unwrap();
-        let cursor = g.cursors.get(&email).cloned().unwrap_or_default();
+        // Snapshot the cursor, then download attachments and format outside the
+        // lock so slow downloads don't block waiting drain() callers.
+        let cursor = st.inner.lock().unwrap().cursors.get(&email).cloned().unwrap_or_default();
         let mut fresh: Vec<(String, String)> = messages
             .iter()
             .filter(|m| {
@@ -358,15 +378,11 @@ fn drain_watched(client: &WebexClient) {
             .map(|m| {
                 (
                     m.created.clone(),
-                    format!(
-                        "[{}] {}: {}",
-                        m.created,
-                        email,
-                        m.text.as_deref().unwrap_or("(no text content)")
-                    ),
+                    format_message_with_attachments(client, m, &email, &dir),
                 )
             })
             .collect();
+        let mut g = st.inner.lock().unwrap();
         if let Some(newest) = messages.iter().map(|m| m.created.as_str()).max() {
             if newest > cursor.as_str() {
                 g.cursors.insert(email.clone(), newest.to_string());
