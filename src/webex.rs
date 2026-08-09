@@ -19,13 +19,28 @@ pub fn load_token() -> Result<String> {
     load_from_config_file()
 }
 
-fn load_from_config_file() -> Result<String> {
+/// Path to the Webex config file: `WEBEX_CONFIG_FILE` env override (a PATH, not a
+/// secret) first, else the default `~/.config/apchat/env`. A leading `~` expands
+/// to `$HOME`. This lets a second identity (e.g. aymini) point at its own env
+/// file — the token stays in that file and never enters the process environment.
+fn config_file_path() -> PathBuf {
+    if let Ok(p) = std::env::var("WEBEX_CONFIG_FILE") {
+        let p = p.trim();
+        if !p.is_empty() {
+            return expand_tilde(p);
+        }
+    }
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    let path = std::path::PathBuf::from(home).join(".config/apchat/env");
+    PathBuf::from(home).join(".config/apchat/env")
+}
+
+fn load_from_config_file() -> Result<String> {
+    let path = config_file_path();
 
     if !path.exists() {
         anyhow::bail!(
-            "WEBEX_APCHAT_SECRET not found. Set env var or add to ~/.config/apchat/env"
+            "WEBEX_APCHAT_SECRET not found. Set env var or add to {}",
+            path.display()
         );
     }
 
@@ -42,7 +57,7 @@ fn load_from_config_file() -> Result<String> {
         }
     }
 
-    anyhow::bail!("WEBEX_APCHAT_SECRET not found in ~/.config/apchat/env")
+    anyhow::bail!("WEBEX_APCHAT_SECRET not found in {}", path.display())
 }
 
 /// Parse `KEY=value` (or `KEY="value"`) from a config file line.
@@ -80,8 +95,7 @@ pub fn load_permitted_users() -> Result<Vec<String>> {
         return Ok(parse_permitted_users(&val));
     }
 
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    let path = std::path::PathBuf::from(home).join(".config/apchat/env");
+    let path = config_file_path();
 
     if !path.exists() {
         return Ok(vec![]);
@@ -127,8 +141,7 @@ fn expand_tilde(path: &str) -> PathBuf {
 
 /// Read a single `KEY=value` from ~/.config/apchat/env, if present.
 fn load_key_from_config_file(key: &str) -> Option<String> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    let path = PathBuf::from(home).join(".config/apchat/env");
+    let path = config_file_path();
     let content = std::fs::read_to_string(&path).ok()?;
     for line in content.lines() {
         let trimmed = line.trim();
